@@ -1,5 +1,36 @@
 twitch-videoad.js text/javascript
 (function() {
+/*
+ * VAFT Recovery & Auto-Mute
+ *
+ * Based on VAFT by pixeltris and the TwitchAdSolutions Contributors.
+ *
+ * Original project:
+ * https://github.com/pixeltris/TwitchAdSolutions
+ *
+ * Original source:
+ * https://github.com/pixeltris/TwitchAdSolutions/tree/master/vaft
+ *
+ * Copyright (c) 2020-present TwitchAdSolutions Contributors
+ *
+ * Modified by BryBui
+ * https://github.com/BryBui/Public-Scripts
+ *
+ * Modifications include:
+ * - Improved backup stream recovery and retry handling.
+ * - Configurable playback fallback timeout.
+ * - Automatic muting during advertisement fallback.
+ * - Automatic restoration of previous audio settings.
+ * - Enhanced diagnostic logging.
+ *
+ * All credit for the original implementation belongs to
+ * pixeltris and the TwitchAdSolutions Contributors.
+ *
+ * This is an independently maintained modification and is
+ * not officially affiliated with the original project.
+ *
+ * SPDX-License-Identifier: MIT
+ */
     if ( /(^|\.)twitch\.tv$/.test(document.location.hostname) === false ) { return; }
     'use strict';
     const ourTwitchAdSolutionsVersion = 24;// Used to prevent conflicts with outdated versions of the scripts
