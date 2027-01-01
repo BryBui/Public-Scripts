@@ -263,9 +263,10 @@ twitch-videoad.js text/javascript
         return req.responseText;
     }
     function hookWorkerFetch() {
-        console.log('hookWorkerFetch (vaft)');
+        console.log('[VAFT] Worker fetch hook active (playlist fix)');
         const realFetch = fetch;
-        fetch = async function(url, options) {
+        fetch = async function(input, options) {
+            let url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
             if (typeof url === 'string') {
                 if (AdSegmentCache.has(url)) {
                     return new Promise(function(resolve, reject) {
@@ -280,25 +281,13 @@ twitch-videoad.js text/javascript
                     });
                 }
                 url = url.trimEnd();
-                if (url.endsWith('m3u8')) {
-                    return new Promise(function(resolve, reject) {
-                        const processAfter = async function(response) {
-                            if (response.status === 200) {
-                                resolve(new Response(await processM3U8(url, await response.text(), realFetch)));
-                            } else {
-                                resolve(response);
-                            }
-                        };
-                        const send = function() {
-                            return realFetch(url, options).then(function(response) {
-                                processAfter(response);
-                            })['catch'](function(err) {
-                                reject(err);
-                            });
-                        };
-                        send();
-                    });
-                } else if (url.includes('/channel/hls/') && !url.includes('picture-by-picture')) {
+                const path = url.split(/[?#]/, 1)[0];
+                const master = path.includes('/channel/hls/');
+                if (!master && path.endsWith('.m3u8')) {
+                    const response = await realFetch(input, options);
+                    if (response.status !== 200) return response;
+                    return new Response(await processM3U8(url, await response.text(), realFetch));
+                } else if (master && !url.includes('picture-by-picture')) {
                     V2API = url.includes('/api/v2/');
                     const channelName = (new URL(url)).pathname.match(/([^\/]+)(?=\.\w+$)/)[0];
                     if (ForceAccessTokenPlayerType) {
@@ -313,7 +302,7 @@ twitch-videoad.js text/javascript
                                 const encodingsM3u8 = await response.text();
                                 const serverTime = getServerTimeFromM3u8(encodingsM3u8);
                                 let streamInfo = StreamInfos[channelName];
-                                if (streamInfo != null && streamInfo.EncodingsM3U8 != null && (await realFetch(streamInfo.EncodingsM3U8.match(/^https:.*\.m3u8$/m)[0])).status !== 200) {
+                                if (streamInfo != null && streamInfo.EncodingsM3U8 != null && (await realFetch(streamInfo.EncodingsM3U8.match(/^https:.*\.m3u8(?:\?[^\r\n]*)?$/m)[0])).status !== 200) {
                                     // The cached encodings are dead (the stream probably restarted)
                                     streamInfo = null;
                                 }
@@ -338,13 +327,13 @@ twitch-videoad.js text/javascript
                                     const lines = encodingsM3u8.replaceAll('\r', '').split('\n');
                                     for (let i = 0; i < lines.length - 1; i++) {
                                         if (lines[i].startsWith('#EXT-X-STREAM-INF') && lines[i + 1].includes('.m3u8')) {
-                                            const attributes = parseAttributes(lines[i]);
+                                            const attributes = parseAttributes(lines[i].slice(lines[i].indexOf(':') + 1));
                                             const resolution = attributes['RESOLUTION'];
                                             if (resolution) {
                                                 const resolutionInfo = {
                                                     Resolution: resolution,
                                                     FrameRate: attributes['FRAME-RATE'],
-                                                    Codecs: attributes['CODECS'],
+                                                    Codecs: attributes['CODECS'] ?? '',
                                                     Url: lines[i + 1]
                                                 };
                                                 streamInfo.Urls[lines[i + 1]] = resolutionInfo;
@@ -388,8 +377,9 @@ twitch-videoad.js text/javascript
                             }
                         };
                         const send = function() {
-                            return realFetch(url, options).then(function(response) {
-                                processAfter(response);
+                            const request = input instanceof Request ? new Request(url, input) : url;
+                            return realFetch(request, options).then(function(response) {
+                                return processAfter(response);
                             })['catch'](function(err) {
                                 reject(err);
                             });
@@ -404,10 +394,10 @@ twitch-videoad.js text/javascript
     function getServerTimeFromM3u8(encodingsM3u8) {
         if (V2API) {
             const matches = encodingsM3u8.match(/#EXT-X-SESSION-DATA:DATA-ID="SERVER-TIME",VALUE="([^"]+)"/);
-            return matches.length > 1 ? matches[1] : null;
+            return matches?.[1] ?? null;
         }
         const matches = encodingsM3u8.match('SERVER-TIME="([0-9.]+)"');
-        return matches.length > 1 ? matches[1] : null;
+        return matches?.[1] ?? null;
     }
     function replaceServerTimeInM3u8(encodingsM3u8, newServerTime) {
         if (V2API) {
@@ -464,7 +454,7 @@ twitch-videoad.js text/javascript
         let closestResolutionDifference = Infinity;
         for (let i = 0; i < encodingsLines.length - 1; i++) {
             if (encodingsLines[i].startsWith('#EXT-X-STREAM-INF') && encodingsLines[i + 1].includes('.m3u8')) {
-                const attributes = parseAttributes(encodingsLines[i]);
+                const attributes = parseAttributes(encodingsLines[i].slice(encodingsLines[i].indexOf(':') + 1));
                 const resolution = attributes['RESOLUTION'];
                 const frameRate = attributes['FRAME-RATE'];
                 if (resolution) {
@@ -487,8 +477,15 @@ twitch-videoad.js text/javascript
         return closestResolutionUrl;
     }
     async function processM3U8(url, textStr, realFetch) {
+        // Low-latency clients may append changing query parameters to a variant.
+        if (!StreamInfosByUrl[url]) {
+            const path = url.split(/[?#]/, 1)[0];
+            const candidates = Object.keys(StreamInfosByUrl).filter(key => key.split(/[?#]/, 1)[0] === path);
+            if (candidates.length === 1) url = candidates[0];
+        }
         const streamInfo = StreamInfosByUrl[url];
         if (!streamInfo) {
+            if (textStr.includes(AdSignifier)) console.warn('[VAFT] Ad detected on an unmapped playlist');
             return textStr;
         }
         if (HasTriggeredPlayerReload) {
@@ -499,6 +496,7 @@ twitch-videoad.js text/javascript
         if (haveAdTags) {
             streamInfo.IsMidroll = textStr.includes('"MIDROLL"') || textStr.includes('"midroll"');
             if (!streamInfo.IsShowingAd) {
+                console.log('[VAFT] Ad detected, trying backup playback');
                 streamInfo.IsShowingAd = true;
                 postMessage({
                     key: 'UpdateAdBlockBanner',
@@ -522,12 +520,11 @@ twitch-videoad.js text/javascript
                     }
                 }
             }
-            const currentResolution = streamInfo.Urls[url];
+            const currentResolution = streamInfo.Urls[url] ?? streamInfo.ResolutionList[0];
             if (!currentResolution) {
-                console.log('Ads will leak due to missing resolution info for ' + url);
-                return textStr;
+                console.warn('[VAFT] Missing variant resolution, using default backup quality');
             }
-            const isHevc = currentResolution.Codecs.startsWith('hev') || currentResolution.Codecs.startsWith('hvc');
+            const isHevc = /^(hev|hvc)/.test(currentResolution?.Codecs);
             if (((isHevc && !SkipPlayerReloadOnHevc) || AlwaysReloadPlayerOnAd) && streamInfo.ModifiedM3U8 && !streamInfo.IsUsingModifiedM3U8) {
                 streamInfo.IsUsingModifiedM3U8 = true;
                 streamInfo.LastPlayerReload = Date.now();
@@ -567,7 +564,7 @@ twitch-videoad.js text/javascript
                         master = await responseMaster.text();
                     }
                     if (signal.aborted) return;
-                    const variant = getStreamUrlForResolution(master, currentResolution);
+                    const variant = getStreamUrlForResolution(master, currentResolution ?? { Resolution: '1280x720' });
                     if (!variant) throw Error('variant');
                     const media = await realFetch(variant, {signal});
                     if (media.status !== 200) throw Error('media');
