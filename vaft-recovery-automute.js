@@ -30,12 +30,13 @@
  * SPDX-License-Identifier: MIT
  */
 
+
 twitch-videoad.js text/javascript
 (function() {
     if ( /(^|\.)twitch\.tv$/.test(document.location.hostname) === false ) { return; }
     'use strict';
     // SETTINGS
-    const PlayAdWhenNoCleanStream = false;// If no backup stream has live video, let the ad play instead of leaving the player with nothing to play
+    const PlayAdWhenNoCleanStream = true;// If no backup stream has live video, let the ad play instead of leaving the player with nothing to play
     const ourTwitchAdSolutionsVersion = 24;// Used to prevent conflicts with outdated versions of the scripts
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log("skipping vaft as there's another script active. ourVersion:" + ourTwitchAdSolutionsVersion + " activeVersion:" + window.twitchAdSolutionsVersion);
@@ -537,14 +538,16 @@ twitch-videoad.js text/javascript
             let backupPlayerType = null;
             let backupM3u8 = null;
             let fallbackM3u8 = null;
-            let startIndex = 0;
+            let playerTypeOrder = BackupPlayerTypes.map((type, index) => index);
             let isDoingMinimalRequests = false;
             if (streamInfo.LastPlayerReload > Date.now() - PlayerReloadMinimalRequestsTime) {
                 // When doing player reload there are a lot of requests which causes the backup stream to load in slow. Briefly prefer using a single version to prevent long delays
-                startIndex = PlayerReloadMinimalRequestsPlayerIndex;
+                // Try the preferred one first, but still fall back to the others if it has no live video
+                playerTypeOrder = [PlayerReloadMinimalRequestsPlayerIndex, ...playerTypeOrder.filter((index) => index !== PlayerReloadMinimalRequestsPlayerIndex)];
                 isDoingMinimalRequests = true;
             }
-            for (let playerTypeIndex = startIndex; !backupM3u8 && playerTypeIndex < BackupPlayerTypes.length; playerTypeIndex++) {
+            for (let orderIndex = 0; !backupM3u8 && orderIndex < playerTypeOrder.length; orderIndex++) {
+                const playerTypeIndex = playerTypeOrder[orderIndex];
                 const playerType = BackupPlayerTypes[playerTypeIndex];
                 const realPlayerType = playerType.replace('-CACHED', '');
                 const isFullyCachedPlayerType = playerType != realPlayerType;
@@ -578,7 +581,7 @@ twitch-videoad.js text/javascript
                                     if (playerType == FallbackPlayerType) {
                                         fallbackM3u8 = m3u8Text;
                                     }
-                                    if ((!m3u8Text.includes(AdSignifier) && (SimulatedAdsDepth == 0 || playerTypeIndex >= SimulatedAdsDepth - 1)) || (!fallbackM3u8 && playerTypeIndex >= BackupPlayerTypes.length - 1)) {
+                                    if ((!m3u8Text.includes(AdSignifier) && (SimulatedAdsDepth == 0 || playerTypeIndex >= SimulatedAdsDepth - 1)) || (!fallbackM3u8 && orderIndex >= playerTypeOrder.length - 1)) {
                                         backupPlayerType = playerType;
                                         backupM3u8 = m3u8Text;
                                         break;
@@ -586,7 +589,7 @@ twitch-videoad.js text/javascript
                                     if (isFullyCachedPlayerType) {
                                         break;
                                     }
-                                    if (isDoingMinimalRequests) {
+                                    if (isDoingMinimalRequests && m3u8Text.split('\n').filter((line) => line.startsWith('#EXTINF')).pop()?.includes(',live')) {
                                         backupPlayerType = playerType;
                                         backupM3u8 = m3u8Text;
                                         break;
